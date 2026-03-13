@@ -23,80 +23,111 @@ function useScryfallImage(cardName) {
   return { url, loading, error };
 }
 
-// ─── DYNAMIC CARD POOL FROM SCRYFALL ────────────────────────────────────────
+// ─── DYNAMIC CARD POOL — Custom structure for Commander flashcards ──────────
+// Top 50 mono W/U/B/R/G, Top 100 artifacts, Top 100 multicolor
+
+const POOL_QUERIES = [
+  { q: 'f:commander ci=w -t:land', label: 'white', max: 50 },
+  { q: 'f:commander ci=u -t:land', label: 'blue', max: 50 },
+  { q: 'f:commander ci=b -t:land', label: 'black', max: 50 },
+  { q: 'f:commander ci=r -t:land', label: 'red', max: 50 },
+  { q: 'f:commander ci=g -t:land', label: 'green', max: 50 },
+  { q: 'f:commander t:artifact ci=c -t:land', label: 'colorless', max: 100 },
+  { q: 'f:commander c>=2 -t:land', label: 'multi', max: 100 },
+];
+
 function useDynamicCardPool() {
   const [cards, setCards] = useState([]);
   const [loading, setLoading] = useState(true);
   const [totalFetched, setTotalFetched] = useState(0);
+  const [statusMsg, setStatusMsg] = useState('Connecting to Scryfall...');
   const fetchedRef = useRef(false);
 
   useEffect(() => {
     if (fetchedRef.current) return;
     fetchedRef.current = true;
-    async function fetchCards() {
-      const allCards = []; const seen = new Set();
-      try {
-        let url = `https://api.scryfall.com/cards/search?q=${encodeURIComponent('f:commander sort:edhrec dir:auto')}&order=edhrec&unique=cards`;
-        let pages = 0;
-        while (url && pages < 14) {
-          if (pages > 0) await new Promise(r => setTimeout(r, 80));
-          const res = await fetch(url);
-          if (!res.ok) break;
-          const data = await res.json();
-          for (const card of (data.data || [])) {
-            if (seen.has(card.name)) continue;
-            seen.add(card.name);
-            const colors = card.color_identity || [];
-            let color = 'colorless';
-            if (colors.length > 1) color = 'multi';
-            else if (colors.includes('W')) color = 'white';
-            else if (colors.includes('U')) color = 'blue';
-            else if (colors.includes('B')) color = 'black';
-            else if (colors.includes('R')) color = 'red';
-            else if (colors.includes('G')) color = 'green';
-            const tl = (card.type_line || '').toLowerCase();
-            const ol = (card.oracle_text || '').toLowerCase();
-            let category = 'creature';
-            if (tl.includes('instant') || tl.includes('sorcery')) {
-              if (ol.includes('counter target')) category = 'counter';
-              else if (ol.includes('destroy') || ol.includes('exile') || ol.includes('damage')) category = 'removal';
-              else if (ol.includes('search your library')) category = 'tutor';
-              else if (ol.includes('draw')) category = 'draw';
-              else category = 'removal';
-            } else if (tl.includes('land')) { category = ol.includes('add') ? 'ramp' : 'utility'; }
-            else if (tl.includes('artifact') && !tl.includes('creature')) {
-              if (ol.includes('add') && (ol.includes('{c}') || ol.includes('mana'))) category = 'ramp';
-              else if (ol.includes('draw')) category = 'draw';
-              else category = 'combo';
-            } else if (tl.includes('enchantment') && !tl.includes('creature')) {
-              if (ol.includes("can't") || (ol.includes('cost') && ol.includes('more'))) category = 'stax';
-              else if (ol.includes('draw')) category = 'draw';
-              else category = 'combo';
-            } else {
-              if (ol.includes('search your library')) category = 'tutor';
-              else if (ol.includes("can't")) category = 'stax';
-              else if (ol.includes('draw')) category = 'draw';
-              else if (ol.includes('add') && ol.includes('mana')) category = 'ramp';
-              else if (ol.includes('return') && ol.includes('graveyard')) category = 'recursion';
-              else if (ol.includes('hexproof') || ol.includes('indestructible')) category = 'protection';
+
+    async function fetchAll() {
+      const allCards = [];
+      const seen = new Set();
+
+      for (const poolQ of POOL_QUERIES) {
+        setStatusMsg(`Loading ${poolQ.label} cards...`);
+        let collected = 0;
+        try {
+          let url = `https://api.scryfall.com/cards/search?q=${encodeURIComponent(poolQ.q + ' sort:edhrec')}&order=edhrec&unique=cards`;
+
+          while (url && collected < poolQ.max) {
+            if (collected > 0) await new Promise(r => setTimeout(r, 80));
+            const res = await fetch(url);
+            if (!res.ok) break;
+            const data = await res.json();
+
+            for (const card of (data.data || [])) {
+              if (collected >= poolQ.max) break;
+              if (seen.has(card.name)) continue;
+              seen.add(card.name);
+
+              const oracleText = card.oracle_text || card.card_faces?.[0]?.oracle_text || '';
+              if (!oracleText || oracleText.length < 5) continue;
+
+              const tl = (card.type_line || '').toLowerCase();
+              const ol = oracleText.toLowerCase();
+              let category = 'creature';
+              if (tl.includes('instant') || tl.includes('sorcery')) {
+                if (ol.includes('counter target')) category = 'counter';
+                else if (ol.includes('destroy') || ol.includes('exile') || ol.includes('damage')) category = 'removal';
+                else if (ol.includes('search your library')) category = 'tutor';
+                else if (ol.includes('draw')) category = 'draw';
+                else category = 'removal';
+              } else if (tl.includes('land')) { category = 'ramp'; }
+              else if (tl.includes('artifact') && !tl.includes('creature')) {
+                if (ol.includes('add') && (ol.includes('{c}') || ol.includes('mana'))) category = 'ramp';
+                else if (ol.includes('draw')) category = 'draw';
+                else category = 'combo';
+              } else if (tl.includes('enchantment') && !tl.includes('creature')) {
+                if (ol.includes("can't") || (ol.includes('cost') && ol.includes('more'))) category = 'stax';
+                else if (ol.includes('draw')) category = 'draw';
+                else category = 'combo';
+              } else {
+                if (ol.includes('search your library')) category = 'tutor';
+                else if (ol.includes("can't")) category = 'stax';
+                else if (ol.includes('draw')) category = 'draw';
+                else if (ol.includes('add') && ol.includes('mana')) category = 'ramp';
+                else if (ol.includes('return') && ol.includes('graveyard')) category = 'recursion';
+                else if (ol.includes('hexproof') || ol.includes('indestructible')) category = 'protection';
+              }
+
+              const rank = card.edhrec_rank || 9999;
+              let difficulty = rank <= 300 ? 1 : rank <= 1500 ? 2 : 3;
+
+              allCards.push({
+                name: card.name,
+                color: poolQ.label,
+                category,
+                effect: oracleText.length > 280 ? oracleText.substring(0, 277) + '...' : oracleText,
+                difficulty,
+              });
+              collected++;
             }
-            const rank = card.edhrec_rank || 9999;
-            let difficulty = rank <= 500 ? 1 : rank <= 2000 ? 2 : 3;
-            const oracleText = card.oracle_text || card.card_faces?.[0]?.oracle_text || '';
-            if (!oracleText || oracleText.length < 5) continue;
-            allCards.push({ name: card.name, color, category, effect: oracleText.length > 250 ? oracleText.substring(0, 247) + '...' : oracleText, difficulty });
+
+            setTotalFetched(allCards.length);
+            url = (data.has_more && collected < poolQ.max) ? data.next_page : null;
           }
-          setTotalFetched(allCards.length);
-          url = data.has_more ? data.next_page : null;
-          pages++;
+        } catch (e) {
+          console.log(`Error fetching ${poolQ.label}:`, e);
         }
-      } catch (e) { console.log('Scryfall fetch error:', e); }
+      }
+
       setCards(allCards.length > 50 ? allCards : EMBEDDED_CARDS);
       setLoading(false);
+      setStatusMsg('');
     }
-    fetchCards();
+
+    fetchAll();
   }, []);
-  return { cards: cards.length ? cards : EMBEDDED_CARDS, loading, totalFetched };
+
+  return { cards: cards.length ? cards : EMBEDDED_CARDS, loading, totalFetched, statusMsg };
 }
 
 // ─── EMBEDDED FALLBACK ──────────────────────────────────────────────────────
@@ -141,15 +172,20 @@ const DIFFICULTY_PROMPTS = {
   3: `Create a Commander (EDH) rules scenario at EXPERT/cEDH difficulty. Focus on: layer system interactions (Humility + Elesh Norn, Blood Moon + Urborg), replacement effect chains, dependency in continuous effects, Doomsday pile sequencing, Ad Nauseam + Angel's Grace, Worldgorger Dragon loops, Gitrog Monster dredge loops, priority edge cases with split second, Containment Priest interactions, timestamp ordering, and other tournament-level rules knowledge.`,
 };
 
-const recentTopics = [];
-const MAX_RECENT = 20;
+const recentTopicsGlobal = [];
+const MAX_RECENT = 25;
 
 async function generateScenario(difficulty) {
-  const avoidStr = recentTopics.length > 0
-    ? `\n\nIMPORTANT: Do NOT use these cards or topics as the primary focus (they were used recently): ${recentTopics.slice(-15).join(', ')}. Pick different cards and interactions.`
+  const avoidStr = recentTopicsGlobal.length > 0
+    ? `\n\nIMPORTANT: Do NOT use these cards or topics as the primary focus (they were used recently): ${recentTopicsGlobal.slice(-18).join(', ')}. Pick DIFFERENT cards and interactions you haven't used. Be creative and varied.`
     : '';
 
+  // Add randomness seed to prevent same outputs across sessions
+  const randomSeed = Math.random().toString(36).substring(2, 8);
+
   const prompt = `${DIFFICULTY_PROMPTS[difficulty] || DIFFICULTY_PROMPTS[2]}${avoidStr}
+
+Random seed (use this to vary your output): ${randomSeed}
 
 Respond ONLY with a valid JSON object (no markdown, no backticks, no preamble). Use this exact structure:
 {
@@ -167,7 +203,7 @@ Rules:
 - The explanation should cite specific Magic rules or principles
 - Use real Magic: The Gathering card names
 - Make wrong answers plausible — they should represent common misconceptions
-- The "cards" array MUST list every Magic card name mentioned anywhere in the scenario, options, and explanation. Use the exact official card name for each.`;
+- The "cards" array MUST contain EVERY Magic: The Gathering card name mentioned ANYWHERE in the scenario, options, AND explanation fields. Use the exact official English card name for each. Do not omit any card names. This is critical.`;
 
   try {
     const response = await fetch('https://api.anthropic.com/v1/messages', {
@@ -175,7 +211,7 @@ Rules:
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: 'claude-sonnet-4-20250514',
-        max_tokens: 1000,
+        max_tokens: 1200,
         messages: [{ role: 'user', content: prompt }],
       }),
     });
@@ -186,15 +222,36 @@ Rules:
     const parsed = JSON.parse(clean);
 
     if (parsed.scenario && parsed.options?.length === 4 && typeof parsed.correct === 'number' && parsed.explanation) {
-      if (parsed.topic) {
-        recentTopics.push(parsed.topic);
-        if (recentTopics.length > MAX_RECENT) recentTopics.shift();
+      // Extract card names from the cards array
+      let mentionedCards = Array.isArray(parsed.cards) ? parsed.cards : [];
+
+      // Secondary pass: scan all text for potential card names not in the cards array
+      // Look for capitalized multi-word sequences that look like card names
+      const allText = `${parsed.scenario} ${parsed.options.join(' ')} ${parsed.explanation}`;
+      const potentialNames = allText.match(/[A-Z][a-z]+(?:[\s,'-]+[A-Za-z]+){0,6}/g) || [];
+      // Add any that look like card names (3+ chars, not common English phrases)
+      const commonWords = new Set(['The', 'This', 'That', 'What', 'When', 'Where', 'Which', 'Player', 'Opponent', 'Your', 'You', 'They', 'Their', 'Each', 'All', 'Any', 'One', 'Two', 'Three', 'Four', 'First', 'Second', 'Option', 'Choice', 'Choose', 'Instead', 'However', 'Because', 'Since', 'After', 'Before', 'During', 'Until']);
+      for (const name of potentialNames) {
+        const trimmed = name.trim().replace(/[,.]$/, '');
+        if (trimmed.length > 3 && !commonWords.has(trimmed) && !mentionedCards.includes(trimmed)) {
+          // Only add if it could plausibly be a card name (has at least one word with 3+ chars)
+          const words = trimmed.split(/\s+/);
+          if (words.length >= 2 && words[0].length >= 3) {
+            mentionedCards.push(trimmed);
+          }
+        }
       }
+
+      if (parsed.topic) {
+        recentTopicsGlobal.push(parsed.topic);
+        if (recentTopicsGlobal.length > MAX_RECENT) recentTopicsGlobal.shift();
+      }
+
       return {
         ...parsed,
         difficulty,
         category: 'ai-generated',
-        mentionedCards: Array.isArray(parsed.cards) ? parsed.cards : [],
+        mentionedCards,
       };
     }
   } catch (e) {
@@ -203,55 +260,62 @@ Rules:
   return null;
 }
 
-// ─── SCENARIO PREFETCH HOOK ─────────────────────────────────────────────────
+// ─── SCENARIO PREFETCH ──────────────────────────────────────────────────────
 
-function useScenarioPrefetch(difficulty) {
-  const bufferRef = useRef([]);  // buffer of pre-generated scenarios
-  const fetchingRef = useRef(false);
+function useScenarioPrefetch() {
+  const bufferRef = useRef({});  // keyed by difficulty: { 1: [...], 2: [...], 3: [...] }
+  const fetchingRef = useRef(new Set());
 
   const prefetch = useCallback(async (diff) => {
-    if (fetchingRef.current) return;
-    fetchingRef.current = true;
+    const key = String(diff);
+    if (fetchingRef.current.has(key)) return;
+    fetchingRef.current.add(key);
     const result = await generateScenario(diff);
-    if (result) bufferRef.current.push(result);
-    fetchingRef.current = false;
+    if (result) {
+      if (!bufferRef.current[key]) bufferRef.current[key] = [];
+      bufferRef.current[key].push(result);
+    }
+    fetchingRef.current.delete(key);
   }, []);
 
-  const getNext = useCallback(() => {
-    const scenario = bufferRef.current.shift() || null;
-    // Start prefetching the next one immediately
-    prefetch(difficulty);
+  const getNext = useCallback((diff) => {
+    const key = String(diff);
+    const buf = bufferRef.current[key];
+    const scenario = buf?.length ? buf.shift() : null;
+    // Always prefetch the next one for this difficulty
+    prefetch(diff);
     return scenario;
-  }, [difficulty, prefetch]);
+  }, [prefetch]);
 
-  // Kick off initial prefetch
-  useEffect(() => {
-    if (bufferRef.current.length === 0) prefetch(difficulty);
-  }, [difficulty, prefetch]);
-
-  return { getNext, prefetch, bufferSize: bufferRef.current.length };
+  return { getNext, prefetch };
 }
 
 // ─── FALLBACK SCENARIOS ─────────────────────────────────────────────────────
 
 const FALLBACK_SCENARIOS = [
-  { difficulty: 1, category: "stack", scenario: "Player A casts Swords to Plowshares on B's creature. B Counterspells. C Counterspells B's Counterspell. What resolves?", options: ["B's counter works", "C's counter stops B's, Swords exiles the creature", "All fizzle", "A chooses"], correct: 1, explanation: "LIFO: C's Counterspell resolves first, countering B's. Then Swords resolves." },
-  { difficulty: 1, category: "rules", scenario: "You control Panharmonicon and cast Mulldrifter with evoke. How many cards?", options: ["2", "4", "2 — evoke doesn't trigger ETBs", "6"], correct: 1, explanation: "Evoke still triggers ETBs. Panharmonicon doubles it. Draw 4, then sacrifice." },
-  { difficulty: 1, category: "combat", scenario: "5/5 trample attacks, blocked by 2/2 deathtouch. Result?", options: ["Your creature dies, 0 through", "Your creature dies, 3 tramples through", "Both die, 3 through", "Your creature survives"], correct: 2, explanation: "Deathtouch kills your 5/5. You assign 2 lethal to blocker, 3 tramples through. Both creatures die." },
-  { difficulty: 1, category: "commander", scenario: "Commander ({2}{G}{G}) cast from command zone 3 times before. Cost?", options: ["{2}{G}{G}", "{4}{G}{G}", "{6}{G}{G}", "{8}{G}{G}"], correct: 3, explanation: "Tax = {2} per previous cast. 3 casts = {6} tax. Total: {8}{G}{G}." },
-  { difficulty: 1, category: "rules", scenario: "Opponent casts Cultivate. You have Rhystic Study. They don't pay {1}. What happens?", options: ["Draw + Cultivate countered", "Draw + Cultivate resolves", "Choose draw or counter", "No trigger"], correct: 1, explanation: "Rhystic Study triggers on any spell. You draw if they don't pay. It never counters." },
-  { difficulty: 2, category: "stack", scenario: "Smothering Tithe in play. Opponent resolves Wheel of Fortune in a 4-player game. Max Treasures?", options: ["7", "14", "21", "3"], correct: 2, explanation: "3 opponents each draw 7 = 21 Tithe triggers." },
-  { difficulty: 2, category: "rules", scenario: "Torpor Orb out. You cast Hullbreaker Horror. Does its cast-trigger still work?", options: ["No — Torpor Orb stops it", "Yes — it triggers on casting spells, not ETB", "Only if it entered before Torpor Orb", "No — stops all creature abilities"], correct: 1, explanation: "Torpor Orb only stops ETB triggers. Hullbreaker triggers on casting spells, which is different." },
-  { difficulty: 2, category: "rules", scenario: "You Cyclonic Rift (Overloaded). Before it resolves, opponent casts Teferi's Protection. Their permanents?", options: ["Bounced — Overload already targeted", "Phased out and safe", "Teferi's bounced too", "Protection doesn't stop bounce"], correct: 1, explanation: "Teferi's Protection resolves first. Permanents phase out. Phased-out permanents don't exist on the battlefield." },
-  { difficulty: 2, category: "rules", scenario: "Rest in Peace in play. You cast Wheel of Fortune. Where do discards go?", options: ["Graveyard then exiled at cleanup", "Directly to exile", "Only opponent cards exiled", "Only creatures exiled"], correct: 1, explanation: "Rest in Peace replaces graveyard with exile. Discards are exiled directly." },
-  { difficulty: 2, category: "combo", scenario: "Ashnod's Altar + Nim Deathmantle + Grave Titan (makes 2 Zombies). Infinite?", options: ["Once per turn only", "Yes: sac all three for {6}, pay {4} Deathmantle, Titan returns with 2 new Zombies", "Need extra mana", "Deathmantle doesn't trigger"], correct: 1, explanation: "Sac Titan + 2 Zombies = {6}. Pay {4} Deathmantle. Titan returns, makes 2 Zombies. Net {2} per loop." },
-  { difficulty: 3, category: "rules", scenario: "Humility (all creatures 1/1 no abilities) then Elesh Norn enters. Creatures' P/T?", options: ["All 1/1 no abilities", "Your 3/3 no abilities, opponents' -1/-1 (die)", "All 3/3 no abilities", "Depends on timestamp — Norn last, so her +2/+2 and -2/-2 apply after Humility"], correct: 3, explanation: "Same layer = timestamp order. Humility first (1/1), then Elesh Norn (+2/+2 yours, -2/-2 opponents). Your creatures: 3/3. Opponents': -1/-1 (die). All lose abilities from Humility." },
-  { difficulty: 3, category: "combo", scenario: "Helm of Obedience X=1 targeting opponent with Rest in Peace. Result?", options: ["One card exiled", "Entire library exiled", "Helm fizzles", "One card then stops"], correct: 1, explanation: "Helm stops when creature hits graveyard. RIP replaces graveyard with exile. Condition never met. Entire library exiled." },
-  { difficulty: 3, category: "rules", scenario: "Blood Moon in play. Opponent plays Urborg, Tomb of Yawgmoth. What happens?", options: ["All lands are Mountains and Swamps", "Urborg is just a Mountain — lost its ability", "Urborg overrides Blood Moon", "Urborg makes Mountains also Swamps"], correct: 1, explanation: "Blood Moon removes all abilities and types from nonbasics, making them Mountains. Urborg is nonbasic, so it's just a Mountain with no abilities." },
-  { difficulty: 3, category: "rules", scenario: "Teferi, Mage of Zhalfir (opponents cast at sorcery speed only) vs opponent's Vedalken Orrery (cast as though flash). Can opponent cast at instant speed?", options: ["Yes — Orrery grants flash", "No — restrictions beat permissions", "Only instants", "They cancel out"], correct: 1, explanation: "Magic rule: restrictions override permissions. Teferi restricts to sorcery speed. Orrery permits flash. Restriction wins." },
-  { difficulty: 3, category: "combo", scenario: "Ad Nauseam with Angel's Grace on the stack. Can you exile your entire library to hand?", options: ["No — stops at 0 life", "Yes — Angel's Grace prevents going below 1, Ad Nauseam is 'may' so keep going", "You exile everything but die next upkeep", "They don't interact"], correct: 1, explanation: "Angel's Grace: can't lose, life can't go below 1. Ad Nauseam: 'you may repeat.' Exile entire library to hand. Classic cEDH win setup." },
-  { difficulty: 3, category: "rules", scenario: "Necropotence in play. You cast Brainstorm (draw 3, put 2 back on library). Does Necropotence exile anything?", options: ["The 2 put back are exiled", "Nothing — putting on library isn't discarding", "All 3 drawn are exiled", "Next 2 draws are exiled"], correct: 1, explanation: "Necropotence exiles cards you discard. Brainstorm puts cards on top of library, which is not discarding. Nothing exiled." },
-  { difficulty: 3, category: "rules", scenario: "Containment Priest in play. Opponent activates Birthing Pod. What happens to the searched creature?", options: ["Enters normally", "Exiled — it wasn't cast", "Enters then immediately exiled", "Only affects your creatures"], correct: 1, explanation: "Containment Priest: nontoken creatures not cast are exiled instead of entering. Pod puts without casting. Creature exiled." },
+  { difficulty: 1, category: "stack", scenario: "Player A casts Swords to Plowshares on B's creature. B Counterspells. C Counterspells B's Counterspell. What resolves?", options: ["B's counter works", "C's counter stops B's, Swords exiles the creature", "All fizzle", "A chooses"], correct: 1, explanation: "LIFO: C's Counterspell resolves first, countering B's. Then Swords resolves.", mentionedCards: ["Swords to Plowshares", "Counterspell"] },
+  { difficulty: 1, category: "rules", scenario: "You control Panharmonicon and cast Mulldrifter with evoke. How many cards?", options: ["2", "4", "2 — evoke doesn't trigger ETBs", "6"], correct: 1, explanation: "Evoke still triggers ETBs. Panharmonicon doubles it. Draw 4, then sacrifice.", mentionedCards: ["Panharmonicon", "Mulldrifter"] },
+  { difficulty: 1, category: "combat", scenario: "5/5 trample attacks, blocked by 2/2 deathtouch. Result?", options: ["Your creature dies, 0 through", "Your creature dies, 3 tramples through", "Both die, 3 through", "Your creature survives"], correct: 2, explanation: "Deathtouch kills your 5/5. You assign 2 lethal to blocker, 3 tramples through. Both creatures die.", mentionedCards: [] },
+  { difficulty: 1, category: "commander", scenario: "Commander ({2}{G}{G}) cast from command zone 3 times before. Cost?", options: ["{2}{G}{G}", "{4}{G}{G}", "{6}{G}{G}", "{8}{G}{G}"], correct: 3, explanation: "Tax = {2} per previous cast. 3 casts = {6} tax. Total: {8}{G}{G}.", mentionedCards: [] },
+  { difficulty: 1, category: "rules", scenario: "Opponent casts Cultivate. You have Rhystic Study. They don't pay {1}. What happens?", options: ["Draw + Cultivate countered", "Draw + Cultivate resolves", "Choose draw or counter", "No trigger"], correct: 1, explanation: "Rhystic Study triggers on any spell. You draw if they don't pay. It never counters.", mentionedCards: ["Cultivate", "Rhystic Study"] },
+  { difficulty: 1, category: "rules", scenario: "Serra Ascendant in Commander (40 starting life). What is it turn 1?", options: ["1/1 lifelink", "6/6 flying lifelink", "1/1 until you gain life", "6/6 no flying"], correct: 1, explanation: "40 >= 30. Immediately 6/6 flying lifelink.", mentionedCards: ["Serra Ascendant"] },
+  { difficulty: 1, category: "rules", scenario: "Ghostly Prison. Attack with 3 creatures. Cost?", options: ["Free", "{2}", "{6}", "{2} per non-flyer"], correct: 2, explanation: "{2} per attacker. 3 x {2} = {6}.", mentionedCards: ["Ghostly Prison"] },
+
+  { difficulty: 2, category: "stack", scenario: "Smothering Tithe in play. Opponent resolves Wheel of Fortune in a 4-player game. Max Treasures?", options: ["7", "14", "21", "3"], correct: 2, explanation: "3 opponents each draw 7 = 21 Tithe triggers.", mentionedCards: ["Smothering Tithe", "Wheel of Fortune"] },
+  { difficulty: 2, category: "rules", scenario: "Torpor Orb out. You cast Hullbreaker Horror. Does its cast-trigger still work?", options: ["No — Torpor Orb stops it", "Yes — it triggers on casting spells, not ETB", "Only if it entered before Torpor Orb", "No — stops all creature abilities"], correct: 1, explanation: "Torpor Orb only stops ETB triggers. Hullbreaker triggers on casting spells, which is different.", mentionedCards: ["Torpor Orb", "Hullbreaker Horror"] },
+  { difficulty: 2, category: "rules", scenario: "You Cyclonic Rift (Overloaded). Before it resolves, opponent casts Teferi's Protection. Their permanents?", options: ["Bounced — Overload already targeted", "Phased out and safe", "Teferi's bounced too", "Protection doesn't stop bounce"], correct: 1, explanation: "Teferi's Protection resolves first. Permanents phase out. Phased-out permanents don't exist on the battlefield.", mentionedCards: ["Cyclonic Rift", "Teferi's Protection"] },
+  { difficulty: 2, category: "rules", scenario: "Rest in Peace in play. You cast Wheel of Fortune. Where do discards go?", options: ["Graveyard then exiled at cleanup", "Directly to exile", "Only opponent cards exiled", "Only creatures exiled"], correct: 1, explanation: "Rest in Peace replaces graveyard with exile. Discards are exiled directly.", mentionedCards: ["Rest in Peace", "Wheel of Fortune"] },
+  { difficulty: 2, category: "combo", scenario: "Ashnod's Altar + Nim Deathmantle + Grave Titan (makes 2 Zombies). Infinite?", options: ["Once per turn only", "Yes: sac all three for {6}, pay {4} Deathmantle, Titan returns with 2 new Zombies", "Need extra mana", "Deathmantle doesn't trigger"], correct: 1, explanation: "Sac Titan + 2 Zombies = {6}. Pay {4} Deathmantle. Titan returns, makes 2 Zombies. Net {2} per loop.", mentionedCards: ["Ashnod's Altar", "Nim Deathmantle", "Grave Titan"] },
+  { difficulty: 2, category: "rules", scenario: "You control Yawgmoth, Thran Physician and two 1/1 creatures. You sacrifice one. Can you target the other with the -1/-1 counter and it still draws you a card?", options: ["Yes — sacrifice, put counter on the other (it dies), draw", "No — if the target dies you don't draw", "You draw first, then place the counter", "You can only target opponent creatures"], correct: 0, explanation: "Yawgmoth's ability: sacrifice a creature, put a -1/-1 counter on up to one target creature, draw a card. All parts happen. The -1/-1 kills the 1/1, and you draw.", mentionedCards: ["Yawgmoth, Thran Physician"] },
+
+  { difficulty: 3, category: "rules", scenario: "Humility (all creatures 1/1 no abilities) is on the field. Then Elesh Norn, Grand Cenobite enters. Creatures' P/T?", options: ["All 1/1 no abilities", "Your 3/3 no abilities, opponents' -1/-1 (die)", "All 3/3 no abilities", "Timestamp order — Norn last: her +2/+2 and -2/-2 apply after Humility's 1/1"], correct: 3, explanation: "Same layer = timestamp order. Humility first (1/1), then Elesh Norn (newer timestamp) applies +2/+2 yours, -2/-2 opponents. Your creatures: 3/3. Opponents': -1/-1 (die). All lose abilities.", mentionedCards: ["Humility", "Elesh Norn, Grand Cenobite"] },
+  { difficulty: 3, category: "combo", scenario: "Helm of Obedience X=1 targeting opponent with Rest in Peace. Result?", options: ["One card exiled", "Entire library exiled", "Helm fizzles", "One card then stops"], correct: 1, explanation: "Helm stops when creature hits graveyard. RIP replaces graveyard with exile. Condition never met. Entire library exiled.", mentionedCards: ["Helm of Obedience", "Rest in Peace"] },
+  { difficulty: 3, category: "rules", scenario: "Blood Moon in play. Opponent plays Urborg, Tomb of Yawgmoth. What happens?", options: ["All lands are Mountains and Swamps", "Urborg is just a Mountain — lost its ability", "Urborg overrides Blood Moon", "Urborg makes Mountains also Swamps"], correct: 1, explanation: "Blood Moon removes all abilities and types from nonbasics, making them Mountains. Urborg is nonbasic, so it becomes a Mountain with no abilities.", mentionedCards: ["Blood Moon", "Urborg, Tomb of Yawgmoth"] },
+  { difficulty: 3, category: "rules", scenario: "Teferi, Mage of Zhalfir (opponents cast at sorcery speed only) vs opponent's Vedalken Orrery (cast as though flash). Can opponent cast at instant speed?", options: ["Yes — Orrery grants flash", "No — restrictions beat permissions", "Only instants", "They cancel out"], correct: 1, explanation: "Magic rule: restrictions override permissions. Teferi restricts to sorcery speed. Orrery permits flash. Restriction wins.", mentionedCards: ["Teferi, Mage of Zhalfir", "Vedalken Orrery"] },
+  { difficulty: 3, category: "combo", scenario: "Ad Nauseam with Angel's Grace on the stack. Can you exile your entire library to hand?", options: ["No — stops at 0 life", "Yes — Angel's Grace prevents going below 1, Ad Nauseam is 'may' so keep going", "You exile everything but die next upkeep", "They don't interact"], correct: 1, explanation: "Angel's Grace: can't lose, life can't go below 1. Ad Nauseam: 'you may repeat.' Exile entire library to hand. Classic cEDH win setup.", mentionedCards: ["Ad Nauseam", "Angel's Grace"] },
+  { difficulty: 3, category: "rules", scenario: "Necropotence in play. You cast Brainstorm (draw 3, put 2 on library). Does Necropotence exile anything?", options: ["The 2 put back are exiled", "Nothing — putting on library isn't discarding", "All 3 drawn are exiled", "Next 2 draws are exiled"], correct: 1, explanation: "Necropotence exiles cards you discard. Brainstorm puts cards on library, not discarding. Nothing exiled.", mentionedCards: ["Necropotence", "Brainstorm"] },
+  { difficulty: 3, category: "rules", scenario: "Containment Priest in play. Opponent activates Birthing Pod. What happens to the searched creature?", options: ["Enters normally", "Exiled — it wasn't cast", "Enters then immediately exiled", "Only affects your creatures"], correct: 1, explanation: "Containment Priest: nontoken creatures not cast are exiled instead of entering. Pod puts without casting. Creature exiled.", mentionedCards: ["Containment Priest", "Birthing Pod"] },
+  { difficulty: 3, category: "combo", scenario: "You control Worldgorger Dragon in exile enchanted by Animate Dead. The loop keeps flickering all your permanents. You have 5 lands. How do you win?", options: ["The loop is mandatory — game is a draw", "Float mana each cycle, then target a different creature with Animate Dead to break the loop and spend the mana", "Sacrifice Worldgorger to end it", "You can't — Animate Dead must target Worldgorger"], correct: 1, explanation: "Each cycle exiles/returns all permanents including Animate Dead. When Animate Dead re-enters, target a different creature in any graveyard to break the loop. You've accumulated infinite mana from your lands untapping each cycle.", mentionedCards: ["Worldgorger Dragon", "Animate Dead"] },
 ];
 
 // ─── HELPERS ────────────────────────────────────────────────────────────────
@@ -268,14 +332,13 @@ const CATEGORIES = [
 const shuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
 const maskCardName = (t, n) => { if (!t || !n) return t; return t.replace(new RegExp(n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[CARD NAME]'); };
 
-// ─── ANTI-REPETITION ────────────────────────────────────────────────────────
 class RecentTracker {
   constructor(maxSize = 25) { this.recent = []; this.max = maxSize; }
   add(id) { this.recent.push(id); if (this.recent.length > this.max) this.recent.shift(); }
   has(id) { return this.recent.includes(id); }
   filter(items, getId) {
     const available = items.filter(i => !this.has(getId(i)));
-    return available.length > 0 ? available : items; // fallback to all if everything is "recent"
+    return available.length > 0 ? available : items;
   }
 }
 
@@ -323,7 +386,7 @@ function CardLinkedText({ text, onCardClick, cardNames, style = {} }) {
 // ─── MAIN APP ───────────────────────────────────────────────────────────────
 
 export default function App() {
-  const { cards: cardPool, loading: poolLoading, totalFetched } = useDynamicCardPool();
+  const { cards: cardPool, loading: poolLoading, totalFetched, statusMsg } = useDynamicCardPool();
   const [screen, setScreen] = useState('home');
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
@@ -333,28 +396,36 @@ export default function App() {
   const [selectedCategory, setSelectedCategory] = useState('all');
   const [difficulty, setDifficulty] = useState(1);
   const [popupCard, setPopupCard] = useState(null);
-
-  // Flashcard state
   const [currentCard, setCurrentCard] = useState(null);
   const [options, setOptions] = useState([]);
   const [revealed, setRevealed] = useState(false);
   const [correct, setCorrect] = useState(null);
   const [selectedIdx, setSelectedIdx] = useState(null);
-
-  // Scenario state
   const [currentScenario, setCurrentScenario] = useState(null);
   const [scenarioRevealed, setScenarioRevealed] = useState(false);
   const [scenarioSelected, setScenarioSelected] = useState(null);
   const [scenarioLoading, setScenarioLoading] = useState(false);
-
   const [fadeIn, setFadeIn] = useState(true);
 
-  // Trackers
   const cardTrackerRef = useRef(new RecentTracker(30));
   const scenarioTrackerRef = useRef(new RecentTracker(15));
+  const { getNext: getNextAI, prefetch } = useScenarioPrefetch();
 
-  // Prefetch
-  const { getNext: getNextAI, prefetch } = useScenarioPrefetch(difficulty);
+  // Start prefetching scenarios for all difficulties on mount
+  const initialPrefetchRef = useRef(false);
+  useEffect(() => {
+    if (initialPrefetchRef.current) return;
+    initialPrefetchRef.current = true;
+    // Prefetch one scenario for each difficulty level
+    prefetch(1);
+    prefetch(2);
+    prefetch(3);
+  }, [prefetch]);
+
+  // When difficulty changes, prefetch for that difficulty
+  useEffect(() => {
+    prefetch(difficulty);
+  }, [difficulty, prefetch]);
 
   const cardNames = cardPool.map(c => c.name);
   const transition = useCallback(fn => { setFadeIn(false); setTimeout(() => { fn(); setFadeIn(true); }, 200); }, []);
@@ -378,8 +449,11 @@ export default function App() {
   }, [filtered, cardPool]);
 
   const nextScenario = useCallback(async () => {
-    // Try AI-generated first
-    const aiScenario = getNextAI();
+    // Use current difficulty at the moment of calling (not stale closure)
+    const currentDiff = difficulty;
+
+    // Try prefetched AI scenario for the CURRENT difficulty
+    const aiScenario = getNextAI(currentDiff);
     if (aiScenario) {
       setCurrentScenario(aiScenario);
       setScenarioRevealed(false); setScenarioSelected(null);
@@ -387,30 +461,29 @@ export default function App() {
       return;
     }
 
-    // Show loading while we wait for AI
+    // Show loading while generating
     setScenarioLoading(true);
     setScenarioRevealed(false); setScenarioSelected(null);
 
-    // Try to generate one now
-    const generated = await generateScenario(difficulty);
+    // Try to generate one now at current difficulty
+    const generated = await generateScenario(currentDiff);
     if (generated) {
       setCurrentScenario(generated);
       setScenarioLoading(false);
-      // Prefetch next
-      prefetch(difficulty);
+      prefetch(currentDiff);
       return;
     }
 
-    // Fallback to pre-written
+    // Fallback to pre-written — RANDOMIZED, filtered by current difficulty
     const tracker = scenarioTrackerRef.current;
-    const pool = FALLBACK_SCENARIOS.filter(s => s.difficulty <= difficulty);
-    const available = tracker.filter(pool, s => s.scenario.substring(0, 50));
+    const pool = FALLBACK_SCENARIOS.filter(s => s.difficulty <= currentDiff);
+    const shuffledPool = shuffle(pool);
+    const available = tracker.filter(shuffledPool, s => s.scenario.substring(0, 50));
     const s = available[Math.floor(Math.random() * available.length)];
     tracker.add(s.scenario.substring(0, 50));
     setCurrentScenario(s);
     setScenarioLoading(false);
-    // Keep trying to prefetch AI scenarios
-    prefetch(difficulty);
+    prefetch(currentDiff);
   }, [difficulty, getNextAI, prefetch]);
 
   const answer = (opt, idx) => {
@@ -419,7 +492,6 @@ export default function App() {
     setRevealed(true); setCorrect(ok); setSelectedIdx(idx); setTotalAnswered(p => p + 1);
     if (ok) { setScore(p => p + 10 * difficulty); setStreak(p => { const n = p + 1; setBestStreak(b => Math.max(b, n)); return n; }); setTotalCorrect(p => p + 1); }
     else setStreak(0);
-    // Prefetch next scenario in background
     prefetch(difficulty);
   };
 
@@ -428,7 +500,6 @@ export default function App() {
     setScenarioSelected(idx); setScenarioRevealed(true); setTotalAnswered(p => p + 1);
     if (idx === currentScenario.correct) { setScore(p => p + 15 * currentScenario.difficulty); setStreak(p => { const n = p + 1; setBestStreak(b => Math.max(b, n)); return n; }); setTotalCorrect(p => p + 1); }
     else setStreak(0);
-    // Prefetch next
     prefetch(difficulty);
   };
 
@@ -448,7 +519,7 @@ export default function App() {
               <h1 className="title">COMMANDER<br />TRAINER</h1>
               <p className="subtitle">Master the format. Know every card.</p>
               <p className="subtitle" style={{ marginTop: 2 }}>
-                {poolLoading ? <span>{totalFetched > 0 ? `Loading... ${totalFetched} cards` : 'Connecting to Scryfall...'}</span>
+                {poolLoading ? <span>{statusMsg || `${totalFetched} cards loaded...`}</span>
                   : <span>{cardPool.length.toLocaleString()} cards · AI-generated scenarios</span>}
               </p>
               {poolLoading && <div className="loading-bar"><div className="loading-bar-inner" /></div>}
@@ -546,7 +617,6 @@ export default function App() {
             )}
 
             {!scenarioLoading && currentScenario && (() => {
-              // Merge card names from pool + any mentioned in the AI-generated scenario
               const mentioned = currentScenario.mentionedCards || [];
               const allLinkableNames = [...new Set([...cardNames, ...mentioned])];
               return (
